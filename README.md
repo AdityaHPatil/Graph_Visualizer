@@ -1,8 +1,6 @@
 # Graph Visualizer
 
-An interactive full-stack graph visualization and analysis web application built with **React**, **Cytoscape.js**, **Express**, **PostgreSQL**, **Neo4j**, and a **FastAPI / Leiden** community detection microservice.
-
-> **Upcoming — Agentic AI Integration:** Agentic AI capabilities are actively being integrated into this project to enable intelligent, tool-assisted graph exploration and reasoning. An initial controller scaffold is already in place under `graph-visualizer/src/controllers/agentController.js` (using the `openai` SDK for OpenAI-compatible / Ollama models, tool calling, and Server-Sent Events streaming), with deeper agentic workflows and UI integration planned next.
+An interactive full-stack graph visualization and analysis web application built with **React**, **Cytoscape.js**, **Express**, **PostgreSQL**, **Neo4j**, a **FastAPI / Leiden** community detection microservice, and **Agentic AI** graph analysis powered by tool calling and Server-Sent Events (SSE) streaming.
 
 ---
 
@@ -24,7 +22,7 @@ An interactive full-stack graph visualization and analysis web application built
   4. Click **Apply selected changes** to persist the approved changes as a new graph revision.
   - Vertex and edge IDs use UUIDs; older saved graphs are migrated automatically when first loaded.
 - **Leiden Community Detection** — Local Python FastAPI microservice using `leidenalg` and `python-igraph` with the directed modularity objective (requires positive edge weights).
-- **Agentic AI (In Progress / Planned)** — Read-only selection analysis via LLM tool calling and streaming SSE responses (`agentController.js`), paving the way for multi-step agentic graph reasoning, Q&A, and assisted analysis directly inside the visualizer.
+- **Agentic AI Integration** — Tool-assisted, read-only graph selection analysis implemented in `src/controllers/agentController.js` using the `openai` SDK (supporting OpenAI-compatible and Ollama models). Features strict selection/input validation, prompt-injection-aware system framing, function calling (`analyze_selection` for directed in/out-degree and undirected degree computation), and live Server-Sent Events (SSE) streaming.
 
 ---
 
@@ -64,7 +62,7 @@ Graph_Visualizer/
 - **Backend:** Node.js, Express 5, `jsonwebtoken`, `bcryptjs`, `cookie-parser`, `dotenv`
 - **Databases:** PostgreSQL (`pg`), Neo4j (`neo4j-driver`)
 - **Community Detection Service:** Python 3.12, FastAPI, Uvicorn, `python-igraph`, `leidenalg`
-- **AI / Agentic Layer (In Progress):** `openai` SDK (supports OpenAI-compatible and Ollama endpoints) with tool calling and SSE streaming
+- **AI / Agentic Layer:** `openai` SDK (supports OpenAI-compatible and Ollama endpoints) with tool calling and SSE streaming
 
 ---
 
@@ -76,7 +74,7 @@ Graph_Visualizer/
 - Python 3.12 (for the Leiden community detection service)
 - PostgreSQL instance
 - Neo4j instance
-- *(Optional, for upcoming Agentic AI features)* Ollama or an OpenAI-compatible API endpoint
+- Ollama or an OpenAI-compatible API endpoint (for Agentic AI features)
 
 ### 1. Install Node Dependencies
 
@@ -110,7 +108,7 @@ NEO4J_DATABASE=neo4j
 # Leiden community detection service (optional; defaults to http://127.0.0.1:8000)
 LEIDEN_API_URL=http://127.0.0.1:8000
 
-# Agentic AI (for upcoming integration)
+# Agentic AI
 OLLAMA_MODEL=your_model_name
 OPENAI_API_KEY=your_api_key
 OPENAI_API_BASE_URL=http://localhost:11434/v1
@@ -162,11 +160,3 @@ Sign in and click **Find communities** above the graph canvas to run Leiden comm
 | `PUT` | `/api/graphs/:id` | Update an existing graph (new revision) |
 | `POST` | `/api/graphs/:id/owners` | Share graph ownership with another user |
 | `POST` | `/api/graphs/communities` | Detect communities via the Leiden service |
-
----
-
-## Roadmap
-
-- [ ] Wire the streaming Agentic AI endpoint and frontend panel for interactive subgraph Q&A
-- [ ] Expand agent tools beyond degree analysis to support richer graph algorithms and multi-step reasoning
-- [ ] Connect community detection results and graph proposal review with AI-assisted summaries
