@@ -40,6 +40,7 @@ export default function Graph({
   mstResult,
   tarjanResult,
   onSelectionChange,
+  communityMembership,
 }) {
   // Ref to hold the container div for Cytoscape
   const containerRef = useRef(null);
@@ -257,6 +258,29 @@ export default function Graph({
 
     cy.nodes().style("background-color", "#2563eb");
 
+    if (communityMembership) {
+      const communityColors = [
+        "#4f67d8",
+        "#10a37f",
+        "#db8b24",
+        "#9a62c7",
+        "#d45d78",
+        "#368caa",
+        "#728a32",
+        "#c0643f",
+      ];
+
+      cy.nodes().forEach((node) => {
+        const communityId = communityMembership[node.id()];
+        if (Number.isInteger(communityId)) {
+          node.style(
+            "background-color",
+            communityColors[communityId % communityColors.length],
+          );
+        }
+      });
+    }
+
     if (bfsResult && bfsStep >= 0) {
       const visitedNodes = bfsResult.order.slice(0, bfsStep + 1);
 
@@ -340,7 +364,7 @@ export default function Graph({
     dijkstraStep,
     mstResult,
     tarjanResult,
-
+    communityMembership,
   ]);
 
   return (

@@ -5,9 +5,11 @@ import {
   loadGraph,
   shareGraph,
 } from "../controllers/graphController.js";
+import { findCommunities } from "../controllers/communityController.js";
 
 const router = express.Router();
 
+router.post("/api/graphs/communities", requireAuth, findCommunities);
 router.post("/api/graphs", requireAuth, saveGraph);
 router.get("/api/graphs/:id", requireAuth, loadGraph);
 router.put("/api/graphs/:id", requireAuth, saveGraph);

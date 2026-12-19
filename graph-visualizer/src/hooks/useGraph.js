@@ -5,17 +5,20 @@ import dijkstra from "../algorithms/dijkstra.js";
 import Kruskal from "../algorithms/kruskal.js";
 import tarjan from "../algorithms/tarjan.js";
 
+const initialNodeAId = "10000000-0000-4000-8000-000000000001";
+const initialNodeBId = "10000000-0000-4000-8000-000000000002";
+
 export default function useGraph() {
   const [nodes, setNodes] = useState([
-    { id: "A", label: "A" },
-    { id: "B", label: "B" },
+    { id: initialNodeAId, label: "A" },
+    { id: initialNodeBId, label: "B" },
   ]);
 
   const [edges, setEdges] = useState([
     {
-      id: "AB",
-      source: "A",
-      target: "B",
+      id: "10000000-0000-4000-8000-000000000003",
+      source: initialNodeAId,
+      target: initialNodeBId,
       weight: 5,
     },
   ]);
@@ -94,18 +97,25 @@ export default function useGraph() {
     return true;
   }
 
+  function findNodeByLabel(value) {
+    const label = value.trim();
+    return nodes.find((node) => node.label === label);
+  }
+
   function addNode() {
-    if (!vertex.trim()){
+    const label = vertex.trim();
+
+    if (!label){
       alert("Enter a vertex name");
       return;
     }
 
     const newNode = {
-      id: vertex,
-      label: vertex,
+      id: crypto.randomUUID(),
+      label,
     };
 
-    if (nodes.some((node) => node.id === vertex)) {
+    if (nodes.some((node) => node.label === label)) {
       alert("Node already exists");
       return;
     }
@@ -123,28 +133,35 @@ export default function useGraph() {
   }
 
   function addEdge() {
-    const parsedWeight = Number(weight);
-    if (Number.isNaN(parsedWeight)) {
+    if (weight.trim() === "") {
       alert("Enter a valid weight");
       return;
     }
 
-    if (!nodes.some((node)=>{return node.id===source})){
-        alert("Source node does not exist");
-        setSource("");
-        return;
+    const parsedWeight = Number(weight);
+    if (!Number.isFinite(parsedWeight)) {
+      alert("Enter a valid weight");
+      return;
     }
 
-    if (!nodes.some((node) => node.id === target)) {
-        alert("Target node does not exist");
-        setTarget("");
-        return;
+    const sourceNode = findNodeByLabel(source);
+    if (!sourceNode) {
+      alert("Source node does not exist");
+      setSource("");
+      return;
+    }
+
+    const targetNode = findNodeByLabel(target);
+    if (!targetNode) {
+      alert("Target node does not exist");
+      setTarget("");
+      return;
     }
 
     const newEdge = {
-      id: `E${edges.length + 1}`,
-      source: source,
-      target: target,
+      id: crypto.randomUUID(),
+      source: sourceNode.id,
+      target: targetNode.id,
       weight: parsedWeight,
     };
 
@@ -156,11 +173,17 @@ export default function useGraph() {
   }
 
   function removeNode() {
-    setNodes((prevNodes) => prevNodes.filter((node) => node.id !== deleteNode));
+    const node = findNodeByLabel(deleteNode);
+    if (!node) {
+      alert("Vertex does not exist");
+      setDeleteNode("");
+      return;
+    }
 
+    setNodes((prevNodes) => prevNodes.filter((item) => item.id !== node.id));
     setEdges((prevEdges) =>
       prevEdges.filter(
-        (edge) => edge.source !== deleteNode && edge.target !== deleteNode,
+        (edge) => edge.source !== node.id && edge.target !== node.id,
       ),
     );
 
@@ -172,18 +195,20 @@ export default function useGraph() {
   function removeEdge() {
     const parsedDeleteWeight = Number(deleteWeight);
 
-    if (deleteWeight === "" || Number.isNaN(parsedDeleteWeight)) {
+    if (deleteWeight.trim() === "" || !Number.isFinite(parsedDeleteWeight)) {
       alert("Enter a valid weight to remove");
       return;
     }
 
-    if (!nodes.some((node) => node.id === deleteSource)) {
+    const sourceNode = findNodeByLabel(deleteSource);
+    if (!sourceNode) {
       alert("Source node does not exist");
       setDeleteSource("");
       return;
     }
 
-    if (!nodes.some((node) => node.id === deleteTarget)) {
+    const targetNode = findNodeByLabel(deleteTarget);
+    if (!targetNode) {
       alert("Target node does not exist");
       setDeleteTarget("");
       return;
@@ -193,18 +218,18 @@ export default function useGraph() {
       prevEdges.filter((edge) => {
         if (directed) {
           return !(
-            edge.source === deleteSource &&
-            edge.target === deleteTarget &&
+            edge.source === sourceNode.id &&
+            edge.target === targetNode.id &&
             edge.weight === parsedDeleteWeight
           );
         }
 
         return !(
-          (edge.source === deleteSource &&
-            edge.target === deleteTarget &&
+          (edge.source === sourceNode.id &&
+            edge.target === targetNode.id &&
             edge.weight === parsedDeleteWeight) ||
-          (edge.source === deleteTarget &&
-            edge.target === deleteSource &&
+          (edge.source === targetNode.id &&
+            edge.target === sourceNode.id &&
             edge.weight === parsedDeleteWeight)
         );
       }),
@@ -235,15 +260,20 @@ export default function useGraph() {
   //bfs
 
   function runBFS() {
-    if (!ensureGraphHasNodes){
-      return;
-    }
+    if (!ensureGraphHasNodes("BFS")) return;
 
-    if (!startBFS) {
+    if (!startBFS.trim()) {
       alert("Please enter a start node for BFS");
       return;
     }
-    const result = bfs(nodes, edges, startBFS, directed);
+
+    const startNode = findNodeByLabel(startBFS);
+    if (!startNode) {
+      alert(`Start node '${startBFS}' not found`);
+      return;
+    }
+
+    const result = bfs(nodes, edges, startNode.id, directed);
     console.log("BFS result (computed):", result);
 
     if (result.error){
@@ -300,13 +330,20 @@ export default function useGraph() {
   //dfs 
 
   function runDFS() {
-    if (!ensureGraphHasNodes()) return;
+    if (!ensureGraphHasNodes("DFS")) return;
 
-    if (!startDFS) {
+    if (!startDFS.trim()) {
       alert("Please enter a start node for DFS");
       return;
     }
-    const result = dfs(edges, nodes, startDFS, directed);
+
+    const startNode = findNodeByLabel(startDFS);
+    if (!startNode) {
+      alert(`Start node '${startDFS}' not found`);
+      return;
+    }
+
+    const result = dfs(edges, nodes, startNode.id, directed);
     console.log("DFS result (computed):", result);
 
     if (result.error) {
@@ -368,10 +405,16 @@ export default function useGraph() {
 
   function runDijkstra() {
 
-    if (!ensureGraphHasNodes()) return;
+    if (!ensureGraphHasNodes("Dijkstra")) return;
 
-    if (!startDijkstra) {
+    if (!startDijkstra.trim()) {
       alert("Please enter a start node for Dijkstra");
+      return;
+    }
+
+    const startNode = findNodeByLabel(startDijkstra);
+    if (!startNode) {
+      alert(`Start node '${startDijkstra}' not found`);
       return;
     }
 
@@ -381,7 +424,7 @@ export default function useGraph() {
           return;
     }
 
-    const result=dijkstra(nodes,edges,startDijkstra,directed);
+    const result=dijkstra(nodes,edges,startNode.id,directed);
     console.log('Dijkstra Result: ', result);
 
     if (result.error){

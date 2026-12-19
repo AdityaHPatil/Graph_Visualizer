@@ -459,6 +459,61 @@ input::placeholder {
   max-width: 220px;
 }
 
+.proposal-actions,
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.proposal-file-action {
+  display: grid;
+  gap: 6px;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.proposal-file-action input {
+  max-width: 240px;
+}
+
+.review-panel {
+  overflow: hidden;
+}
+
+.review-change-list {
+  display: grid;
+  gap: 8px;
+}
+
+.review-change {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--surface-soft);
+  font-size: 12px;
+}
+
+.review-change input {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.review-preview {
+  margin-top: 20px;
+}
+
+.review-preview > .eyebrow {
+  margin-bottom: 10px;
+}
+
 .save-divider {
   width: 1px;
   height: 28px;
@@ -495,6 +550,21 @@ input::placeholder {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.community-button {
+  min-height: 34px !important;
+}
+
+.community-message {
+  margin: 0 0 12px;
+  color: var(--success);
+  font-size: 12px;
+}
+
+.community-error {
+  color: var(--danger);
 }
 
 .metric-chip {

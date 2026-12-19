@@ -2,6 +2,13 @@ import { randomUUID } from "node:crypto";
 import driver from "../../db/neo4j.js";
 import pool from "../../db/index.js";
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function toNumber(value) {
+  return value.toNumber?.() ?? value;
+}
+
 function isValidGraph({ nodes, edges, directed }) {
   //checking if nodes and edges are arrays and directed is a boolean
   if (
@@ -14,38 +21,62 @@ function isValidGraph({ nodes, edges, directed }) {
 
   //checking if nodes have unique ids and valid labels, and edges have valid source, target, and weight
   const nodeIds = new Set();
+  const labels = new Set();
 
 
   for (const node of nodes) {
     if (
       !node ||
       typeof node.id !== "string" ||
+      !UUID_PATTERN.test(node.id) ||
       typeof node.label !== "string" ||
-      nodeIds.has(node.id)
+      !node.label.trim() ||
+      nodeIds.has(node.id) ||
+      labels.has(node.label)
     ) {
       return false;
     }
 
     nodeIds.add(node.id);
+    labels.add(node.label);
   }
 
-  return edges.every(
-    (edge) =>
+  const edgeIds = new Set();
+  return edges.every((edge) => {
+    if (
       edge &&
       typeof edge.id === "string" &&      //if the edge has a valid id
+      UUID_PATTERN.test(edge.id) &&
+      !edgeIds.has(edge.id) &&
       typeof edge.source === "string" &&    //if the edge has a valid source
       typeof edge.target === "string" &&     //if the edge has a valid target
       Number.isFinite(edge.weight) &&      //if the edge has a valid weight
       nodeIds.has(edge.source) &&     //if the edge source is in the node ids
-      nodeIds.has(edge.target),     //if the edge target is in the node ids
-  );
+      nodeIds.has(edge.target)       //if the edge target is in the node ids
+    ) {
+      edgeIds.add(edge.id);
+      return true;
+    }
+
+    return false;
+  });
 }
 
 export async function saveGraph(req, res) {
   const { nodes, edges, directed } = req.body ?? {};
+  const proposalBase = req.body?.proposalBase ?? null;
 
   if (!isValidGraph({ nodes, edges, directed })) {
     return res.status(400).json({ message: "Invalid graph data" });
+  }
+  if (
+    proposalBase !== null &&
+    (typeof proposalBase.sourceGraphId !== "string" ||
+      !proposalBase.sourceGraphId ||
+      !Number.isSafeInteger(proposalBase.baseRevision) ||
+      proposalBase.baseRevision < 1)
+  ) {
+    return res.status(400).json({ message: "Invalid proposal metadata" });
   }
 
   //Checks whether the URL includes a graph ID. If yes, this request is treated as an update; if not, it’s a new graph.
@@ -60,6 +91,8 @@ export async function saveGraph(req, res) {
   const session = driver.session({
     database: process.env.NEO4J_DATABASE || "neo4j",
   });
+
+  let revision;
 
   try {
     await session.executeWrite(async (tx) => {
@@ -77,27 +110,54 @@ export async function saveGraph(req, res) {
           throw error;
         }
 
-        await tx.run(
+        const updated = await tx.run(
           `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
            OPTIONAL MATCH (g)-[:HAS_VERTEX]->(v:GraphVertex)
            DETACH DELETE v
-           WITH g
-           SET g.directed = $directed, g.updatedAt = datetime()`,
-          { id, ownerId, directed },
+           WITH DISTINCT g
+           SET g.directed = $directed,
+               g.updatedAt = datetime(),
+               g.proposalSourceGraphId = $proposalSourceGraphId,
+               g.proposalBaseRevision = $proposalBaseRevision,
+               g.revision = coalesce(g.revision, 1) + 1
+           RETURN g.revision AS revision`,
+          {
+            id,
+            ownerId,
+            directed,
+            proposalSourceGraphId: proposalBase?.sourceGraphId ?? null,
+            proposalBaseRevision: proposalBase?.baseRevision ?? null,
+          },
         );
+
+        const revisionValue = updated.records[0].get("revision");
+        revision = revisionValue.toNumber?.() ?? revisionValue;
       } //if it a new graph being stored into neo4j
       else {
-        await tx.run(
+        const created = await tx.run(
            `MERGE (u:GraphUser {id: $ownerId})
            CREATE (g:SavedGraph {
              id: $id,
              directed: $directed,
+             revision: 1,
+             proposalSourceGraphId: $proposalSourceGraphId,
+             proposalBaseRevision: $proposalBaseRevision,
              createdAt: datetime(),
              updatedAt: datetime()
            })
-           CREATE (u)-[:OWNS]->(g)`,
-          { id, ownerId, directed },
+           CREATE (u)-[:OWNS]->(g)
+           RETURN g.revision AS revision`,
+          {
+            id,
+            ownerId,
+            directed,
+            proposalSourceGraphId: proposalBase?.sourceGraphId ?? null,
+            proposalBaseRevision: proposalBase?.baseRevision ?? null,
+          },
         );
+
+        const revisionValue = created.records[0].get("revision");
+        revision = revisionValue.toNumber?.() ?? revisionValue;
       }
 
 
@@ -126,7 +186,7 @@ export async function saveGraph(req, res) {
       );
     });
 
-    return res.status(isUpdate ? 200 : 201).json({ id });
+    return res.status(isUpdate ? 200 : 201).json({ id, revision });
   } catch (error) {
     console.error("Could not save graph:", error);
     return res
@@ -138,55 +198,167 @@ export async function saveGraph(req, res) {
 }
 
 export async function loadGraph(req, res) {
-  const id = req.params.id;   //The graph ID is extracted from the request parameters, which is used to identify which graph to load from the database.
-  const ownerId = String(req.user.id);   //The owner ID is obtained from the authenticated request, ensuring that only the user who owns the graph can access it. It’s converted to a string for consistency with how it’s stored in the database.
+  const id = req.params.id;
+  const ownerId = String(req.user.id);
   const session = driver.session({
     database: process.env.NEO4J_DATABASE || "neo4j",
   });
 
   try {
-    const graphResult = await session.run(
-      `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
-       RETURN g.directed AS directed`,
-      { id, ownerId },
-    );
+    const graphData = await session.executeWrite(async (tx) => {
+      const graphResult = await tx.run(
+        `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
+         RETURN g.directed AS directed, coalesce(g.revision, 1) AS revision,
+                g.proposalSourceGraphId AS proposalSourceGraphId,
+                g.proposalBaseRevision AS proposalBaseRevision`,
+        { id, ownerId },
+      );
 
-    if (graphResult.records.length === 0) {
+      if (graphResult.records.length === 0) {
+        return null;
+      }
+
+      const nodeResult = await tx.run(
+        `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
+               -[:HAS_VERTEX]->(v:GraphVertex)
+         RETURN v.id AS id, v.label AS label
+         ORDER BY v.id`,
+        { id, ownerId },
+      );
+
+      const edgeResult = await tx.run(
+        `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
+               -[:HAS_VERTEX]->(source:GraphVertex)
+               -[r:CONNECTED_TO]->(target:GraphVertex)
+         MATCH (g)-[:HAS_VERTEX]->(target)
+         RETURN elementId(r) AS relationshipId, r.id AS id,
+                source.id AS source, target.id AS target,
+                r.weight AS weight`,
+        { id, ownerId },
+      );
+
+      const nodeIdMap = new Map();
+      const nodes = nodeResult.records.map((record) => {
+        const oldId = record.get("id");
+        const newId =
+          typeof oldId === "string" && UUID_PATTERN.test(oldId)
+            ? oldId
+            : randomUUID();
+        nodeIdMap.set(oldId, newId);
+        return { id: newId, label: record.get("label") };
+      });
+
+      let idsChanged = nodes.some(
+        (node, index) => node.id !== nodeResult.records[index].get("id"),
+      );
+      const seenEdgeIds = new Set();
+      const edges = edgeResult.records.map((record) => {
+        const oldId = record.get("id");
+        let newId =
+          typeof oldId === "string" && UUID_PATTERN.test(oldId)
+            ? oldId
+            : randomUUID();
+
+        if (seenEdgeIds.has(newId)) {
+          newId = randomUUID();
+        }
+        seenEdgeIds.add(newId);
+        if (newId !== oldId) {
+          idsChanged = true;
+        }
+
+        const source = nodeIdMap.get(record.get("source"));
+        const target = nodeIdMap.get(record.get("target"));
+        if (!source || !target) {
+          throw new Error("Graph contains an edge with a missing vertex");
+        }
+
+        return {
+          relationshipId: record.get("relationshipId"),
+          oldId,
+          id: newId,
+          source,
+          target,
+          weight: toNumber(record.get("weight")),
+        };
+      });
+
+      let revision = toNumber(graphResult.records[0].get("revision"));
+
+      if (idsChanged) {
+        for (let index = 0; index < nodes.length; index += 1) {
+          const oldId = nodeResult.records[index].get("id");
+          if (nodes[index].id === oldId) {
+            continue;
+          }
+
+          const updatedNode = await tx.run(
+            `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
+                   -[:HAS_VERTEX]->(v:GraphVertex {id: $oldId})
+             SET v.id = $newId
+             RETURN count(v) AS updatedCount`,
+            { id, ownerId, oldId, newId: nodes[index].id },
+          );
+          if (toNumber(updatedNode.records[0].get("updatedCount")) !== 1) {
+            throw new Error("Could not migrate a vertex ID");
+          }
+        }
+
+        for (const edge of edges) {
+          if (edge.id === edge.oldId) {
+            continue;
+          }
+
+          const updatedEdge = await tx.run(
+            `MATCH ()-[r:CONNECTED_TO]->()
+             WHERE elementId(r) = $relationshipId
+             SET r.id = $newId
+             RETURN count(r) AS updatedCount`,
+            { relationshipId: edge.relationshipId, newId: edge.id },
+          );
+          if (toNumber(updatedEdge.records[0].get("updatedCount")) !== 1) {
+            throw new Error("Could not migrate an edge ID");
+          }
+        }
+
+        const revisionResult = await tx.run(
+          `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
+           SET g.revision = coalesce(g.revision, 1) + 1,
+               g.updatedAt = datetime()
+           RETURN g.revision AS revision`,
+          { id, ownerId },
+        );
+        revision = toNumber(revisionResult.records[0].get("revision"));
+      }
+
+      return {
+        directed: graphResult.records[0].get("directed"),
+        revision,
+        proposalBase:
+          graphResult.records[0].get("proposalSourceGraphId") &&
+          graphResult.records[0].get("proposalBaseRevision") !== null
+            ? {
+                sourceGraphId: graphResult.records[0].get("proposalSourceGraphId"),
+                baseRevision: toNumber(
+                  graphResult.records[0].get("proposalBaseRevision"),
+                ),
+              }
+            : null,
+        nodes,
+        edges: edges.map(({ id: edgeId, source, target, weight }) => ({
+          id: edgeId,
+          source,
+          target,
+          weight,
+        })),
+      };
+    });
+
+    if (!graphData) {
       return res.status(404).json({ message: "Graph not found" });
     }
 
-    const nodeResult = await session.run(
-      `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
-             -[:HAS_VERTEX]->(v:GraphVertex)
-       RETURN v.id AS id, v.label AS label
-       ORDER BY v.id`,
-      { id, ownerId },
-    );
-
-    const edgeResult = await session.run(
-      `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
-             -[:HAS_VERTEX]->(source:GraphVertex)
-             -[r:CONNECTED_TO]->(target:GraphVertex)
-       MATCH (g)-[:HAS_VERTEX]->(target)
-       RETURN r.id AS id, source.id AS source,
-              target.id AS target, r.weight AS weight`,
-      { id, ownerId },
-    );
-
-    return res.json({
-      id,
-      directed: graphResult.records[0].get("directed"),
-      nodes: nodeResult.records.map((record) => ({
-        id: record.get("id"),
-        label: record.get("label"),
-      })),
-      edges: edgeResult.records.map((record) => ({
-        id: record.get("id"),
-        source: record.get("source"),
-        target: record.get("target"),
-        weight: record.get("weight").toNumber?.() ?? record.get("weight"),
-      })),
-    });
+    return res.json({ id, ...graphData });
   } catch (error) {
     console.error("Could not load graph:", error);
     return res.status(500).json({ message: "Could not load graph" });
