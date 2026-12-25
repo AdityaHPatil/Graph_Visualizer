@@ -41,6 +41,8 @@ export default function Graph({
   tarjanResult,
   onSelectionChange,
   communityMembership,
+  agentVisualization,
+  selectedNodeIdsKey = "[]",
 }) {
   // Ref to hold the container div for Cytoscape
   const containerRef = useRef(null);
@@ -350,6 +352,102 @@ export default function Graph({
       });
     }
 
+    if (agentVisualization) {
+      const styleNodeIds = (nodeIds, color) => {
+        nodeIds.forEach((nodeId) => {
+          const node = cy.getElementById(nodeId);
+          if (node.length) node.style("background-color", color);
+        });
+      };
+
+      switch (agentVisualization.type) {
+        case "bfs":
+        case "dfs":
+        case "dijkstra": {
+          const order = agentVisualization.order ?? [];
+          styleNodeIds(order.slice(0, -1), "#22c55e");
+          styleNodeIds(order.slice(-1), "#f59e0b");
+          styleNodeIds(agentVisualization.pathNodeIds ?? [], "#16a34a");
+          styleNodeIds(
+            agentVisualization.targetId ? [agentVisualization.targetId] : [],
+            "#f59e0b",
+          );
+          (agentVisualization.pathEdgeIds ?? []).forEach((edgeId) => {
+            const edge = cy.getElementById(edgeId);
+            if (edge.length) {
+              edge.style("line-color", "#f59e0b");
+              edge.style("width", 6);
+            }
+          });
+          break;
+        }
+
+        case "mst":
+          (agentVisualization.edges ?? []).forEach((edge) => {
+            const element = cy.getElementById(edge.id);
+            if (element.length) {
+              element.style("line-color", "#22c55e");
+              element.style("width", 5);
+            }
+          });
+          break;
+
+        case "tarjan":
+          styleNodeIds(agentVisualization.articulationPoints ?? [], "#f59e0b");
+          (agentVisualization.bridges ?? []).forEach((edgeId) => {
+            const edge = cy.getElementById(edgeId);
+            if (edge.length) {
+              edge.style("line-color", "#22c55e");
+              edge.style("width", 5);
+            }
+          });
+          break;
+
+        case "communities": {
+          const colors = [
+            "#4f67d8",
+            "#10a37f",
+            "#db8b24",
+            "#9a62c7",
+            "#d45d78",
+            "#368caa",
+            "#728a32",
+            "#c0643f",
+          ];
+          cy.nodes().forEach((node) => {
+            const communityId = agentVisualization.membership?.[node.id()];
+            if (Number.isInteger(communityId)) {
+              node.style(
+                "background-color",
+                colors[communityId % colors.length],
+              );
+            }
+          });
+          break;
+        }
+
+        case "degrees": {
+          const maxDegree = agentVisualization.maxDegree ?? 0;
+          cy.nodes().forEach((node) => {
+            const degree = agentVisualization.degreeByNode?.[node.id()];
+            if (!Number.isFinite(degree)) return;
+            const size =
+              maxDegree > 0 ? 42 + (22 * degree) / maxDegree : 42;
+            node.style({
+              width: size,
+              height: size,
+              "background-color":
+                degree === maxDegree && maxDegree > 0 ? "#22c55e" : "#2563eb",
+            });
+          });
+          break;
+        }
+
+        default:
+          break;
+      }
+    }
+
     // const layout=cy.layout({name:"grid"});      //returns the layout
     // layout.run();       //exceuting that layout
   }, [
@@ -365,6 +463,33 @@ export default function Graph({
     mstResult,
     tarjanResult,
     communityMembership,
+    agentVisualization,
+  ]);
+
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+
+    const selectedIds = new Set(JSON.parse(selectedNodeIdsKey));
+    cy.nodes().unselect();
+    cy.nodes()
+      .filter((node) => selectedIds.has(node.id()))
+      .select();
+  }, [
+    nodes,
+    edges,
+    directed,
+    bfsResult,
+    bfsStep,
+    dfsResult,
+    dfsStep,
+    dijkstraResult,
+    dijkstraStep,
+    mstResult,
+    tarjanResult,
+    communityMembership,
+    agentVisualization,
+    selectedNodeIdsKey,
   ]);
 
   return (

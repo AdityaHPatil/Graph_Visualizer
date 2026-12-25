@@ -12,6 +12,16 @@ const app = express();
 app.use(cookieParser());
 app.use(express.json({ limit: "50mb" }));
 
+const INSTANCE_ID = process.env.INSTANCE_ID || "local";
+app.use((req, res, next) => {
+  res.setHeader("X-Backend-Instance", INSTANCE_ID);
+  next();
+});
+
+app.get("/health", (req, res) => {
+  res.json({ status: "ok", instanceId: INSTANCE_ID });
+});
+
 app.use(cors({
   origin: ["http://localhost:5173", "http://localhost:5174"],
   credentials: true,

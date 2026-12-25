@@ -1,4 +1,4 @@
-import adjlistcreator from "./adjacencylist_creator";
+import adjlistcreator from "./adjacencylist_creator.js";
 
 export default function bfs(nodes, edges, start, directed) {
   // Build adjacency list (include all nodes so isolated nodes are present)
@@ -34,12 +34,13 @@ export default function bfs(nodes, edges, start, directed) {
 
   const order = [];
   const queue = [];
+  let head = 0;
 
   distances[start] = 0;
   queue.push(start);
 
-  while (queue.length > 0) {
-    const u = queue.shift();
+  while (head < queue.length) {
+    const u = queue[head++];
     order.push(u);
 
     const neighbors = adj.get(u) || [];

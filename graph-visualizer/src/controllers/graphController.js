@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto";
 import driver from "../../db/neo4j.js";
 import pool from "../../db/index.js";
+import { getCachedJson, setCachedJson } from "../utils/redisCache.js";
+import {
+  addGraphSubscriber,
+  ensureSubscriber,
+  publishGraphUpdate,
+  sendHeartbeat,
+  sendSseEvent,
+} from "../utils/graphEvents.js";
+
+const GRAPH_CACHE_TTL_SECONDS = 3600;
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -65,6 +75,7 @@ function isValidGraph({ nodes, edges, directed }) {
 export async function saveGraph(req, res) {
   const { nodes, edges, directed } = req.body ?? {};
   const proposalBase = req.body?.proposalBase ?? null;
+  const expectedRevision = req.body?.expectedRevision;
 
   if (!isValidGraph({ nodes, edges, directed })) {
     return res.status(400).json({ message: "Invalid graph data" });
@@ -82,6 +93,14 @@ export async function saveGraph(req, res) {
   //Checks whether the URL includes a graph ID. If yes, this request is treated as an update; if not, it’s a new graph.
   //if graph ID is present, it will be used; otherwise, a new random UUID will be generated for the graph.
   const isUpdate = Boolean(req.params.id);
+  if (
+    isUpdate &&
+    (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
+  ) {
+    return res
+      .status(400)
+      .json({ message: "A valid expectedRevision is required to update a graph" });
+  }
   //Uses the provided ID for an update, or generates a new unique ID for a graph being created.
   const id = req.params.id || randomUUID();
   //Gets the ID of the signed-in user from the authenticated request. It’s converted to a string because the graph records store it as a string.
@@ -98,20 +117,11 @@ export async function saveGraph(req, res) {
     await session.executeWrite(async (tx) => {
       //if it is an update and  not a new graph being stored into neo4j
       if (isUpdate) {
-        const existing = await tx.run(
-          `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
-           RETURN g.id AS id`,
-          { id, ownerId },
-        );
-
-        if (existing.records.length === 0) {
-          const error = new Error("Graph not found");
-          error.statusCode = 404;
-          throw error;
-        }
-
         const updated = await tx.run(
           `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
+           SET g._lock = true
+           WITH g
+           WHERE coalesce(g.revision, 1) = $expectedRevision
            OPTIONAL MATCH (g)-[:HAS_VERTEX]->(v:GraphVertex)
            DETACH DELETE v
            WITH DISTINCT g
@@ -120,18 +130,42 @@ export async function saveGraph(req, res) {
                g.proposalSourceGraphId = $proposalSourceGraphId,
                g.proposalBaseRevision = $proposalBaseRevision,
                g.revision = coalesce(g.revision, 1) + 1
+           REMOVE g._lock
            RETURN g.revision AS revision`,
           {
             id,
             ownerId,
+            expectedRevision,
             directed,
             proposalSourceGraphId: proposalBase?.sourceGraphId ?? null,
             proposalBaseRevision: proposalBase?.baseRevision ?? null,
           },
         );
 
+        if (updated.records.length === 0) {
+          const existing = await tx.run(
+            `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
+             RETURN coalesce(g.revision, 1) AS revision`,
+            { id, ownerId },
+          );
+
+          if (existing.records.length === 0) {
+            const error = new Error("Graph not found");
+            error.statusCode = 404;
+            throw error;
+          }
+
+          const currentRevision = toNumber(existing.records[0].get("revision"));
+          const error = new Error(
+            `Graph was modified by another user (current revision is ${currentRevision}, your revision is ${expectedRevision}). Reload the graph before saving.`,
+          );
+          error.statusCode = 409;
+          error.currentRevision = currentRevision;
+          throw error;
+        }
+
         const revisionValue = updated.records[0].get("revision");
-        revision = revisionValue.toNumber?.() ?? revisionValue;
+        revision = toNumber(revisionValue);
       } //if it a new graph being stored into neo4j
       else {
         const created = await tx.run(
@@ -186,12 +220,19 @@ export async function saveGraph(req, res) {
       );
     });
 
+    if (isUpdate) {
+      await publishGraphUpdate({ graphId: id, revision });
+    }
+
     return res.status(isUpdate ? 200 : 201).json({ id, revision });
   } catch (error) {
     console.error("Could not save graph:", error);
-    return res
-      .status(error.statusCode || 500)
-      .json({ message: error.statusCode ? error.message : "Could not save graph" });
+    return res.status(error.statusCode || 500).json({
+      message: error.statusCode ? error.message : "Could not save graph",
+      ...(error.currentRevision !== undefined
+        ? { currentRevision: error.currentRevision }
+        : {}),
+    });
   } finally {
     await session.close();
   }
@@ -205,6 +246,25 @@ export async function loadGraph(req, res) {
   });
 
   try {
+    const graphMeta = await session.executeRead((tx) =>
+      tx.run(
+        `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
+         RETURN coalesce(g.revision, 1) AS revision`,
+        { id, ownerId },
+      ),
+    );
+
+    if (graphMeta.records.length === 0) {
+      return res.status(404).json({ message: "Graph not found" });
+    }
+
+    const requestedRevision = toNumber(graphMeta.records[0].get("revision"));
+    const cacheKey = `graph:${id}:r${requestedRevision}`;
+    const cachedGraph = await getCachedJson(cacheKey);
+    if (cachedGraph && cachedGraph.revision === requestedRevision) {
+      return res.json({ id, ...cachedGraph });
+    }
+
     const graphData = await session.executeWrite(async (tx) => {
       const graphResult = await tx.run(
         `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
@@ -358,6 +418,11 @@ export async function loadGraph(req, res) {
       return res.status(404).json({ message: "Graph not found" });
     }
 
+    await setCachedJson(
+      `graph:${id}:r${graphData.revision}`,
+      graphData,
+      GRAPH_CACHE_TTL_SECONDS,
+    );
     return res.json({ id, ...graphData });
   } catch (error) {
     console.error("Could not load graph:", error);
@@ -412,4 +477,69 @@ export async function shareGraph(req, res) {
   } finally {
     await session.close();
   }
+}
+
+export async function streamGraphEvents(req, res) {
+  const id = req.params.id;
+  const ownerId = String(req.user.id);
+  const session = driver.session({
+    database: process.env.NEO4J_DATABASE || "neo4j",
+  });
+
+  let currentRevision;
+
+  try {
+    const graphMeta = await session.executeRead((tx) =>
+      tx.run(
+        `MATCH (u:GraphUser {id: $ownerId})-[:OWNS]->(g:SavedGraph {id: $id})
+         RETURN coalesce(g.revision, 1) AS revision`,
+        { id, ownerId },
+      ),
+    );
+
+    if (graphMeta.records.length === 0) {
+      return res.status(404).json({ message: "Graph not found" });
+    }
+
+    currentRevision = toNumber(graphMeta.records[0].get("revision"));
+  } catch (error) {
+    console.error("Could not authorize graph event stream:", error);
+    return res.status(500).json({ message: "Could not open graph event stream" });
+  } finally {
+    await session.close();
+  }
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders();
+
+  const removeSubscriber = addGraphSubscriber(id, res);
+  await ensureSubscriber();
+
+  // Send the current revision right away so reconnecting clients catch missed updates.
+  sendSseEvent(res, "graph-updated", {
+    graphId: id,
+    revision: currentRevision,
+    initial: true,
+  });
+
+  const heartbeat = setInterval(() => {
+    if (!sendHeartbeat(res)) {
+      cleanup();
+    }
+  }, 25000);
+  heartbeat.unref?.();
+
+  let cleanedUp = false;
+  function cleanup() {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearInterval(heartbeat);
+    removeSubscriber();
+  }
+
+  req.on("close", cleanup);
+  res.on("close", cleanup);
 }

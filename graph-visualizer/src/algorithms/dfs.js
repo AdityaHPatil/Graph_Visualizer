@@ -1,4 +1,4 @@
-import adjlistcreator from "./adjacencylist_creator";
+import adjlistcreator from "./adjacencylist_creator.js";
 
 export default function dfs(edges, nodes, start, directed) {
   const adj = adjlistcreator(nodes, edges, directed);
@@ -12,31 +12,32 @@ export default function dfs(edges, nodes, start, directed) {
     };
   }
 
-  let order = [];
-  let distances={};
-  const globalVisited=new Set();
+  const order = [];
+  const distances = {};
+  const globalVisited = new Set();
+  const stack = [[start, 0]];
 
-  function rec(src,currentDistance=0) {
+  while (stack.length > 0) {
+    const [src, currentDistance] = stack.pop();
+    if (globalVisited.has(src)) continue;
+
     globalVisited.add(src);
-    console.log(src);
-    order.push(src)
-    distances[src]=currentDistance;
+    order.push(src);
+    distances[src] = currentDistance;
 
     const neighbors = adj.get(src) || [];
-
-    for (const item of neighbors) {
-      const v=typeof item==="string" ? item: item.node;
+    for (let i = neighbors.length - 1; i >= 0; i -= 1) {
+      const item = neighbors[i];
+      const v = typeof item === "string" ? item : item.node;
       if (!globalVisited.has(v)) {
-        rec(v,currentDistance+1);
+        stack.push([v, currentDistance + 1]);
       }
     }
   }
 
-  rec(start);
-
   return {
-        error: null,
-        distances: distances,
-        order: order
-    }; 
+    error: null,
+    distances: distances,
+    order: order,
+  };
 }

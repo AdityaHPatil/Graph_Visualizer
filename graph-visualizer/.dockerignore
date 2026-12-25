@@ -1,0 +1,11 @@
+node_modules
+dist
+dist-ssr
+leiden_service/.venv
+leiden_service/__pycache__
+.env
+.env.*
+!.env.docker.example
+.git
+.vscode
+*.log

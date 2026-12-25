@@ -1,12 +1,22 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
+import os
+from contextlib import asynccontextmanager
 from math import isfinite
 from typing import Any
 
 import igraph as ig
 import leidenalg
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
+
+logger = logging.getLogger(__name__)
+COMMUNITY_CACHE_TTL_SECONDS = 3600
 
 
 class GraphNode(BaseModel):
@@ -55,7 +65,45 @@ class GraphRequest(BaseModel):
         return self
 
 
-app = FastAPI(title="Graph Visualizer Leiden API")
+class CommunityRequest(GraphRequest):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    graph_id: str | None = Field(default=None, alias="graphId", min_length=1, max_length=512)
+    revision: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_cache_identity(self) -> CommunityRequest:
+        if (self.graph_id is None) != (self.revision is None):
+            raise ValueError("graphId and revision must be provided together")
+        return self
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    redis_url = os.getenv("REDIS_URL")
+    app.state.redis = (
+        Redis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+        )
+        if redis_url
+        else None
+    )
+    if app.state.redis:
+        try:
+            await app.state.redis.ping()
+        except RedisError:
+            logger.exception("Redis cache is unavailable; Leiden will run without caching")
+    try:
+        yield
+    finally:
+        if app.state.redis:
+            await app.state.redis.aclose()
+
+
+app = FastAPI(title="Graph Visualizer Leiden API", lifespan=lifespan)
 
 
 def detect_communities(graph_data: GraphRequest) -> dict[str, Any]:
@@ -120,5 +168,50 @@ def health() -> dict[str, str]:
 
 
 @app.post("/communities")
-def find_communities(graph_data: GraphRequest) -> dict[str, Any]:
-    return detect_communities(graph_data)
+async def find_communities(
+    graph_data: CommunityRequest,
+    request: Request,
+) -> dict[str, Any]:
+    redis: Redis | None = request.app.state.redis
+    cache_key = None
+    if graph_data.graph_id is not None and graph_data.revision is not None:
+        directed = str(graph_data.directed).lower()
+        cache_key = (
+            f"communities:{graph_data.graph_id}:r{graph_data.revision}:{directed}"
+        )
+    graph_hash = hashlib.sha256(
+        json.dumps(
+            graph_data.model_dump(exclude={"graph_id", "revision"}),
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+    if redis and cache_key:
+        try:
+            cached_result = await redis.get(cache_key)
+            if cached_result is not None:
+                cached_entry = json.loads(cached_result)
+                if (
+                    isinstance(cached_entry, dict)
+                    and cached_entry.get("graph_hash") == graph_hash
+                    and isinstance(cached_entry.get("result"), dict)
+                ):
+                    return cached_entry["result"]
+        except (RedisError, json.JSONDecodeError):
+            logger.exception("Could not read Leiden result from Redis cache")
+
+    result = detect_communities(graph_data)
+    if redis and cache_key:
+        try:
+            await redis.set(
+                cache_key,
+                json.dumps(
+                    {"graph_hash": graph_hash, "result": result},
+                    separators=(",", ":"),
+                ),
+                ex=COMMUNITY_CACHE_TTL_SECONDS,
+            )
+        except RedisError:
+            logger.exception("Could not write Leiden result to Redis cache")
+    return result

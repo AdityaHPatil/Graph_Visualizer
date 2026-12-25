@@ -5,7 +5,8 @@ import useAuth from "./hooks/useAuth"; // Importing our custom hook
 import Header from "./components/Header";
 import AuthForm from "./components/AuthForm";
 import Graph from "./components/Graph";
-import { useState } from "react";
+import AgentChat from "./components/AgentChat";
+import { useEffect, useRef, useState } from "react";
 import {API_URL} from "./constants/config";
 import {
   applyGraphChange,
@@ -49,6 +50,8 @@ export default function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [graphId,setGraphId] = useState("");
   const [graphRevision, setGraphRevision] = useState(null);
+  const [remoteUpdate, setRemoteUpdate] = useState(null);
+  const [reloadingGraph, setReloadingGraph] = useState(false);
   const [savedGraphSignature, setSavedGraphSignature] = useState(null);
   const [graphMessage,setGraphMessage]=useState("");
   const [proposalBase, setProposalBase] = useState(null);
@@ -60,6 +63,7 @@ export default function App() {
   const [communityResult, setCommunityResult] = useState(null);
   const [communityLoading, setCommunityLoading] = useState(false);
   const [communityError, setCommunityError] = useState("");
+  const [agentVisualization, setAgentVisualization] = useState(null);
   const [selectedSubgraph, setSelectedSubgraph] = useState({
     nodes: [],
     edges: [],
@@ -74,10 +78,55 @@ export default function App() {
     ),
   };
   const currentGraphSignature = graphSignature(getGraphData(graph));
+  const currentSelectionKey = JSON.stringify(
+    currentSelection.nodes.map((node) => node.id).sort(),
+  );
   const currentCommunityResult =
     communityResult?.graphSignature === currentGraphSignature
       ? communityResult
       : null;
+
+  const graphRevisionRef = useRef(graphRevision);
+
+  useEffect(() => {
+    graphRevisionRef.current = graphRevision;
+  }, [graphRevision]);
+
+  useEffect(() => {
+    const activeGraphId = graphId.trim();
+    if (!auth.user || !activeGraphId) {
+      return;
+    }
+
+    const eventSource = new EventSource(
+      `${API_URL}/api/graphs/${encodeURIComponent(activeGraphId)}/events`,
+      { withCredentials: true },
+    );
+
+    const handleGraphUpdated = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        const latestRevision = data?.revision;
+        if (
+          data?.graphId === activeGraphId &&
+          Number.isSafeInteger(latestRevision) &&
+          Number.isSafeInteger(graphRevisionRef.current) &&
+          latestRevision > graphRevisionRef.current
+        ) {
+          setRemoteUpdate({ graphId: activeGraphId, revision: latestRevision });
+        }
+      } catch {
+        // Ignore malformed SSE payloads.
+      }
+    };
+
+    eventSource.addEventListener("graph-updated", handleGraphUpdated);
+
+    return () => {
+      eventSource.removeEventListener("graph-updated", handleGraphUpdated);
+      eventSource.close();
+    };
+  }, [auth.user, graphId]);
 
   if (auth.loading) return <p>Checking authentication...</p>;
 
@@ -95,6 +144,7 @@ export default function App() {
 
       const requestBody = {
         ...graphData,
+        ...(isUpdate ? { expectedRevision: graphRevision } : {}),
         ...(proposalBase ? { proposalBase } : {}),
       };
       const response = await fetch(
@@ -116,12 +166,54 @@ export default function App() {
 
       setGraphId(data.id);
       setGraphRevision(data.revision);
+      graphRevisionRef.current = data.revision;
+      setRemoteUpdate(null);
       setSavedGraphSignature(graphSignature(graphData));
       setGraphMessage(`Saved. Graph ID: ${data.id}, revision: ${data.revision}`);
       return data;
     } catch (error) {
       setGraphMessage(error instanceof Error ? error.message : "Could not save graph");
       return null;
+    }
+  }
+
+  async function reloadGraph() {
+    const currentGraphId = graphId.trim();
+    if (!currentGraphId) return;
+
+    setReloadingGraph(true);
+    try {
+      const response = await fetch(
+        `${API_URL}/api/graphs/${encodeURIComponent(currentGraphId)}`,
+        {
+          credentials: "include",
+        },
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || "Could not reload graph");
+      }
+
+      const loadedGraph = {
+        nodes: data.nodes,
+        edges: data.edges,
+        directed: data.directed,
+      };
+      graph.replaceGraph(loadedGraph);
+      setGraphId(data.id);
+      setGraphRevision(data.revision);
+      graphRevisionRef.current = data.revision;
+      setRemoteUpdate(null);
+      setSavedGraphSignature(graphSignature(loadedGraph));
+      setProposalBase(data.proposalBase ?? null);
+      clearReview();
+      setGraphMessage(`Reloaded latest graph (revision ${data.revision}).`);
+    } catch (error) {
+      setGraphMessage(
+        error instanceof Error ? error.message : "Could not reload graph",
+      );
+    } finally {
+      setReloadingGraph(false);
     }
   }
 
@@ -135,7 +227,14 @@ export default function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify(getGraphData(graph)),
+        body: JSON.stringify({
+          ...getGraphData(graph),
+          ...(graphId.trim() &&
+          Number.isSafeInteger(graphRevision) &&
+          savedGraphSignature === currentGraphSignature
+            ? { graphId: graphId.trim(), revision: graphRevision }
+            : {}),
+        }),
       });
 
       const data = await response.json();
@@ -406,6 +505,33 @@ export default function App() {
               />
             </label>
           </div>
+          {remoteUpdate &&
+            remoteUpdate.graphId === graphId.trim() &&
+            Number.isSafeInteger(graphRevision) &&
+            remoteUpdate.revision > graphRevision && (
+              <div className="graph-update-banner" role="status" aria-live="polite">
+                <span>
+                  Graph updated to revision {remoteUpdate.revision} by another user —
+                  reload?
+                </span>
+                <div className="graph-update-banner-actions">
+                  <button
+                    type="button"
+                    onClick={reloadGraph}
+                    disabled={reloadingGraph}
+                  >
+                    {reloadingGraph ? "Reloading..." : "Reload graph"}
+                  </button>
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    onClick={() => setRemoteUpdate(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
           {Number.isSafeInteger(graphRevision) && (
             <p className="save-message">Current saved revision: {graphRevision}</p>
           )}
@@ -573,6 +699,14 @@ export default function App() {
             tarjanResult={graph.tarjanResult}
             dijkstraStep={graph.dijkstraStep}
             communityMembership={currentCommunityResult?.membership ?? null}
+            agentVisualization={agentVisualization}
+            selectedNodeIdsKey={currentSelectionKey}
+          />
+          <AgentChat
+            graph={getGraphData(graph)}
+            selection={currentSelection}
+            onVisualization={setAgentVisualization}
+            visualization={agentVisualization}
           />
         </section>
       </main>
