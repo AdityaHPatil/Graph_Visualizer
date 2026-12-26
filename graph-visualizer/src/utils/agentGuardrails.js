@@ -2,25 +2,29 @@ export const OUT_OF_SCOPE_MESSAGE =
   "I can only analyze the currently loaded graph or lasso-selected subgraph — for example running BFS, DFS, Dijkstra shortest paths, Kruskal MST, Tarjan articulation points/bridges, Leiden communities, or node degree analysis. I can't answer questions about this app's internal implementation, infrastructure, or unrelated topics.";
 
 const GRAPH_INTENT_PATTERN =
-  /\b(bfs|breadth[- ]?first|dfs|depth[- ]?first|dijkstra|shortest[- ]?path|distance|kruskal|mst|minimum spanning tree|spanning tree|tarjan|articulation|cut[- ]?vert(ex|ices)|bridges?|leiden|communit(y|ies)|clusters?|degrees?|in[- ]?degree|out[- ]?degree|travers(e|al)|reachable|unreachable|connected|disconnected|cycle|component|subgraph|lasso|selection|nodes?|vert(ex|ices)|edges?|weights?|paths?|neighbors?|neighbours?|hub|central|graph)\b/i;
+  /\b(bfs|breadth[- ]?first|dfs|depth[- ]?first|dijkstra|shortest[- ]?path|cheapest|lowest[- ]?cost|min(imum)?[- ]?cost|fastest|distance|kruskal|mst|minimum spanning tree|spanning tree|tarjan|articulation|cut[- ]?vert(ex|ices)|bridges?|single points? of failure|leiden|communit(y|ies)|clusters?|degrees?|in[- ]?degree|out[- ]?degree|travers(e|al)|reachable|unreachable|connected|disconnected|cycle|component|subgraph|lasso|selection|nodes?|vert(ex|ices)|edges?|weights?|paths?|hops?|neighbors?|neighbours?|hub|central|graph)\b/i;
 
 const APP_META_PATTERN =
-  /\b(redis|postgres(ql)?|neo4j|supabase|docker|nginx|jwt|cookie|auth(entication)?|password|bcrypt|express|vite|react|cytoscape|fastapi|uvicorn|ollama|openai|api[- ]?key|backend|frontend|server|database|schema|codebase|source code|repo(sitory)?|load balancer|pub\/sub|sse|websocket|env(ironment)?|endpoint|route|github|deploy(ment)?|tech stack|framework|infrastructure|this app|the app|your app|your prompt|system prompt|instructions?)\b/i;
+  /\b(redis|postgres(ql)?|neo4j|supabase|docker|nginx|jwt|cookie|auth(entication)?|password|bcrypt|express|vite|react|cytoscape|fastapi|uvicorn|ollama|openai|api[- ]?key|backend|frontend|server|database|schema|codebase|source code|repo(sitory)?|load balancer|pub\/sub|sse|websocket|env(ironment)?|endpoint|api route|express route|backend route|github|deploy(ment)?|tech stack|framework|infrastructure|this app|the app|your app|your prompt|system prompt|instructions?)\b/i;
 
 const FOLLOW_UP_PATTERN =
   /\b(again|instead|compare|summarize|summary|explain|why|which|what about|from there|next|previous|both|all of them|that|those|it)\b/i;
 
+const DANGLING_PRONOUN_PATTERN = /\b(run|do|try|repeat|show)\s+it\b/i;
+
 export function matchesNodeLabel(question, nodes) {
   if (!Array.isArray(nodes) || nodes.length === 0) return false;
-  const lowerQuestion = question.toLowerCase();
 
   return nodes.some((node) => {
     if (!node || typeof node.label !== "string") return false;
-    const label = node.label.trim().toLowerCase();
+    const label = node.label.trim();
     if (!label) return false;
     const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const boundary = new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, "i");
-    return boundary.test(lowerQuestion);
+    // Single-character labels (like "A" or "I") must match case-sensitively
+    // so common English words ("a", "I") do not bypass off-topic guardrails.
+    const flags = label.length === 1 ? "" : "i";
+    const boundary = new RegExp(`(^|[^a-zA-Z0-9])${escaped}([^a-zA-Z0-9]|$)`, flags);
+    return boundary.test(question);
   });
 }
 
@@ -49,6 +53,11 @@ export function classifyQuestion(question, scope, hasHistory = false) {
     !hasNodeRef
   ) {
     return { allowed: false, reason: "app_meta", message: OUT_OF_SCOPE_MESSAGE };
+  }
+
+  // Block dangling follow-ups like "Run it from B instead" when there is no history.
+  if (!hasHistory && !hasGraphIntent && DANGLING_PRONOUN_PATTERN.test(trimmed)) {
+    return { allowed: false, reason: "no_context", message: OUT_OF_SCOPE_MESSAGE };
   }
 
   // Allow follow-up questions in an active graph conversation.

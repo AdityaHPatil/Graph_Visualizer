@@ -7,6 +7,8 @@ import tarjan from "../algorithms/tarjan.js";
 export const MAX_NODES = 500;
 export const MAX_EDGES = 2000;
 
+//agentTools is a catalog (or menu) of capabilities that tells an AI model what actions it is allowed to take and how to ask for them.
+// an array of plain JS objects 
 export const agentTools = [
   {
     type: "function",
@@ -142,7 +144,7 @@ export function validateGraphScope(scope) {
   }
 
   const ids = new Set();
-
+  //every node must have a label and unique id
   for (const node of nodes) {
     if (
       !node ||
@@ -156,6 +158,7 @@ export function validateGraphScope(scope) {
     ids.add(node.id);
   }
 
+  // only those edges which have both ends in the lasso selection
   for (const edge of edges) {
     if (
       !edge ||
@@ -169,6 +172,7 @@ export function validateGraphScope(scope) {
       return false;
     }
 
+    //if edge weight is undefined or edge weight is null or edge weight is not a number or edge weight is +- inf return false 
     if (
       edge.weight !== undefined &&
       edge.weight !== null &&
@@ -187,6 +191,7 @@ function getEdgeWeight(edge) {
     : 1;
 }
 
+// addign weights for all edges
 function buildNormalizedEdges(edges) {
   return edges.map((edge) => ({
     ...edge,
@@ -194,6 +199,7 @@ function buildNormalizedEdges(edges) {
   }));
 }
 
+// node id to node label
 function makeLabelMap(nodes) {
   return new Map(nodes.map((node) => [node.id, node.label]));
 }
@@ -230,8 +236,12 @@ export function resolveNode(nodes, ref) {
   };
 }
 
+
+//node---> {nodeid, nodelabel, inDegree, outDegree, totalDegree}
 function computeDegrees(nodes, edges, directed) {
   const degrees = new Map();
+
+  //if graph is directed
   if (directed) {
     for (const node of nodes) {
       degrees.set(node.id, { inDegree: 0, outDegree: 0 });
@@ -252,6 +262,7 @@ function computeDegrees(nodes, edges, directed) {
     });
   }
 
+  //if graph is undirected
   for (const node of nodes) {
     degrees.set(node.id, 0);
   }
@@ -269,8 +280,13 @@ function computeDegrees(nodes, edges, directed) {
   }));
 }
 
+
+// shortest path between two nodes startId, targetId and reconstructs the exact nodes and edges used in that path
 function reconstructShortestPath(nodes, edges, startId, targetId, directed) {
   const adj = new Map(nodes.map((n) => [n.id, []]));
+
+  // adj is a map 
+  // "1" => [{ node: "2", weight: 2, id: "e1" }]
   for (const edge of edges) {
     adj.get(edge.source).push({ node: edge.target, weight: edge.weight, id: edge.id });
     if (!directed && edge.source !== edge.target) {
@@ -328,6 +344,8 @@ function reconstructShortestPath(nodes, edges, startId, targetId, directed) {
   };
 }
 
+
+//name- function name (like run_bfs)
 export async function executeAgentTool(
   name,
   rawArgs,
@@ -350,8 +368,20 @@ export async function executeAgentTool(
   switch (name) {
     case "analyze_degrees": {
       const results = computeDegrees(nodes, edges, directed);
+
+      // descending order of totalDegree
       const sorted = [...results].sort((a, b) => b.totalDegree - a.totalDegree);
+
+      //node.id is mapped to node.totalDegree as a object 
+      //{
+      //   A: 3,
+      //   B: 5,
+      //   C: 2
+      // }
       const degreeByNode = Object.fromEntries(results.map((item) => [item.id, item.totalDegree]));
+
+
+      // finding the node with maximum degree witin the scope
       const maxDegree = sorted[0]?.totalDegree ?? 0;
 
       return {
