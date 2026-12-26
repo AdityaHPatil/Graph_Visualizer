@@ -6,6 +6,10 @@ import {
   validateGraphScope,
 } from "../utils/agentTools.js";
 import { getCachedJson, setCachedJson } from "../utils/redisCache.js";
+import {
+  classifyQuestion,
+  sanitizeAssistantText,
+} from "../utils/agentGuardrails.js";
 
 const MAX_TOOL_ROUNDS = 6;
 const MAX_HISTORY_MESSAGES = 8;
@@ -82,6 +86,23 @@ export async function askAgent(req, res) {
     scopeType === "selection" ? "lasso-selected subgraph" : "entire graph";
   const cleanHistory = sanitizeHistory(history);
 
+  const scopeCheck = classifyQuestion(
+    question,
+    graphScope,
+    cleanHistory.length > 0,
+  );
+  if (!scopeCheck.allowed) {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+    sendEvent(res, "token", { text: scopeCheck.message });
+    sendEvent(res, "done", {});
+    res.end();
+    return;
+  }
+
   const graphSummary = {
     scope: activeScopeLabel,
     directed: graphScope.directed,
@@ -139,11 +160,12 @@ Available tools:
 - find_communities: Leiden community detection via Python service (colors nodes by community)
 
 Rules:
-1. Whenever a user asks about traversal, shortest paths, MST, articulation points, bridges, communities, or degrees, ALWAYS call the matching tool(s) instead of computing by hand. You may chain multiple tools in one turn.
-2. When calling node-based tools, pass the exact node label or ID from the provided graph data.
-3. Never claim to edit, add, delete, or save graph data.
-4. Ground your final answer strictly in the tool results and graph data provided. Report errors (like directed-only limitations or unavailable Leiden service) clearly and concisely.
-5. Mention that the canvas has been highlighted when you ran visualization tools, and briefly explain what the colors represent (e.g., green = visited / MST / bridges, amber = final/active node or articulation points, distinct colors = communities).`,
+1. SCOPE: If the user asks about this app's internal implementation, infrastructure, tech stack (Redis, PostgreSQL, Neo4j, Docker, Nginx, React, JWT, etc.), or anything unrelated to analyzing the provided graph data, do NOT call any tool. Politely state that you can only analyze the loaded graph or lasso-selected subgraph.
+2. TOOL USE: Only call a tool when the user's question actually requires it (traversal, shortest paths, MST, articulation points, bridges, communities, or degrees). Do not compute graph algorithms by hand. You may chain multiple tools in one turn when needed.
+3. NODE NAMES: When calling node-based tools, pass the exact node label or ID from the provided graph data.
+4. READ-ONLY: Never claim to edit, add, delete, or save graph data.
+5. GROUNDING: Base your final answer strictly on the tool results and graph data provided. Report errors clearly and concisely.
+6. PLAIN TEXT ONLY: Never output raw JSON, tool-call payloads, parameter objects, or fenced \`\`\`json code blocks. Write concise, readable plain text or short bullet points, and briefly explain canvas colors when you ran visualization tools (green = visited / MST / bridges, amber = final/active node or articulation points, distinct colors = communities).`,
     },
     ...cleanHistory,
     {
@@ -194,6 +216,7 @@ Rules:
     const conversation = [...messages];
     let finalAssistantText = null;
     let ranAnyTool = false;
+    const toolSummaries = [];
 
     emit("status", {
       message: `Analyzing ${activeScopeLabel}...`,
@@ -245,6 +268,7 @@ Rules:
           summary,
           hasError: Boolean(output?.error),
         });
+        toolSummaries.push(summary);
 
         if (visualization) {
           emit("visualization", visualization);
@@ -261,7 +285,8 @@ Rules:
     if (aborted || res.destroyed) return;
 
     if (!ranAnyTool && finalAssistantText !== null && finalAssistantText.trim()) {
-      emit("token", { text: finalAssistantText });
+      const safeText = sanitizeAssistantText(finalAssistantText, toolSummaries);
+      emit("token", { text: safeText });
       emit("done", {});
       if (cacheKey) {
         await setCachedJson(cacheKey, eventHistory, AGENT_CACHE_TTL_SECONDS);
@@ -273,7 +298,8 @@ Rules:
     emit("status", { message: "Writing answer..." });
 
     if (finalAssistantText !== null && finalAssistantText.trim()) {
-      emit("token", { text: finalAssistantText });
+      const safeText = sanitizeAssistantText(finalAssistantText, toolSummaries);
+      emit("token", { text: safeText });
       emit("done", {});
       if (cacheKey) {
         await setCachedJson(cacheKey, eventHistory, AGENT_CACHE_TTL_SECONDS);
@@ -289,18 +315,44 @@ Rules:
         {
           role: "user",
           content:
-            "Provide a clear, concise final answer grounded strictly in the tool results above.",
+            "Provide a clear, concise final answer in plain English (no raw JSON or code blocks) grounded strictly in the tool results above.",
         },
       ],
       stream: true,
       tool_choice: "none",
     });
 
+    let buffered = "";
+    let bufferingJson = null;
+
     for await (const chunk of stream) {
       if (aborted || res.destroyed) return;
       const text = chunk.choices[0]?.delta?.content;
-      if (text) {
+      if (!text) continue;
+
+      if (bufferingJson === null) {
+        buffered += text;
+        const firstNonSpace = buffered.trimStart()[0];
+        if (!firstNonSpace) continue;
+
+        if (firstNonSpace === "{" || firstNonSpace === "[" || firstNonSpace === "`") {
+          bufferingJson = true;
+        } else {
+          bufferingJson = false;
+          emit("token", { text: buffered });
+          buffered = "";
+        }
+      } else if (bufferingJson) {
+        buffered += text;
+      } else {
         emit("token", { text });
+      }
+    }
+
+    if (bufferingJson || buffered) {
+      const safeText = sanitizeAssistantText(buffered, toolSummaries);
+      if (safeText) {
+        emit("token", { text: safeText });
       }
     }
 
